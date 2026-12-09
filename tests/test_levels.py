@@ -82,7 +82,10 @@ URLS = {
     "restricted_deny": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/restricted_deny.txt?r=0123abcd",
     "lockdown_allow": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/lockdown_allow.txt?r=0123abcd",
     "unfiltered_empty": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/unfiltered_empty.txt?r=0123abcd",
+    "deny_default": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/deny_default.txt?r=0123abcd",
+    "allow_default": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/allow_default.txt?r=0123abcd",
 }
+SHARED = ["deny_default", "allow_default"]
 
 
 async def _setup(
@@ -229,22 +232,32 @@ def test_block_app_format_has_the_groups_and_one_line_per_client() -> None:
     assert data["denylists"] == [
         {"name": "restricted", "sources": [URLS["restricted_deny"]]},
         {"name": "unfiltered", "sources": [URLS["unfiltered_empty"]]},
+        {"name": "deny_default", "sources": [URLS["deny_default"]]},
     ]
     assert data["allowlists"] == [
-        {"name": "lockdown", "sources": [URLS["lockdown_allow"]]}
+        {"name": "lockdown", "sources": [URLS["lockdown_allow"]]},
+        {"name": "allow_default", "sources": [URLS["allow_default"]]},
     ]
     assert data["client_groups_block"] == [
-        {"name": "192.0.2.10", "lists": ["default", "ads", "restricted"]},
+        {
+            "name": "192.0.2.10",
+            "lists": ["default", "ads", *SHARED, "restricted"],
+        },
         {"name": "192.0.2.11", "lists": ["unfiltered"]},
         {"name": "198.51.100.5", "lists": ["lockdown"]},
         {"name": "2001:db8::1", "lists": ["lockdown"]},
     ]
     # Every address carries the revision.
-    assert text.count("?r=0123abcd") == 3
-    # Each of the three parts says where it goes; the comments keep it valid YAML.
-    assert "# Part 1 of 3, blocking.denylists:" in text
-    assert "# Part 2 of 3, blocking.allowlists:" in text
-    assert "# Part 3 of 3, blocking.client_groups_block:" in text
+    assert text.count("?r=0123abcd") == 5
+    # Each of the four parts says where it goes; the comments keep it valid YAML.
+    assert "# Part 1 of 4, blocking.denylists:" in text
+    assert "# Part 2 of 4, blocking.allowlists:" in text
+    assert "# Part 3 of 4, blocking.client_groups_block:" in text
+    # Part 4 is text only: the user's own "default" client group gets the shared
+    # groups, and a base group must be a list group, not a client group.
+    assert "# Part 4 of 4, blocking.client_groups_block:" in text
+    assert "deny_default and allow_default" in text
+    assert "(default, ads) must be names under denylists or allowlists" in text
 
 
 def test_block_plain_format_is_blockys_own_yaml() -> None:
@@ -255,17 +268,22 @@ def test_block_plain_format_is_blockys_own_yaml() -> None:
     assert data["denylists"] == {
         "restricted": [URLS["restricted_deny"]],
         "unfiltered": [URLS["unfiltered_empty"]],
+        "deny_default": [URLS["deny_default"]],
     }
-    assert data["allowlists"] == {"lockdown": [URLS["lockdown_allow"]]}
+    assert data["allowlists"] == {
+        "lockdown": [URLS["lockdown_allow"]],
+        "allow_default": [URLS["allow_default"]],
+    }
     assert data["clientGroupsBlock"] == {
-        "192.0.2.10": ["default", "ads", "restricted"],
+        "192.0.2.10": ["default", "ads", *SHARED, "restricted"],
         "192.0.2.11": ["unfiltered"],
         "198.51.100.5": ["lockdown"],
         "2001:db8::1": ["lockdown"],
     }
-    assert "# Part 1 of 3, blocking.denylists:" in text
-    assert "# Part 2 of 3, blocking.allowlists:" in text
-    assert "# Part 3 of 3, blocking.clientGroupsBlock:" in text
+    assert "# Part 1 of 4, blocking.denylists:" in text
+    assert "# Part 2 of 4, blocking.allowlists:" in text
+    assert "# Part 3 of 4, blocking.clientGroupsBlock:" in text
+    assert "# Part 4 of 4, blocking.clientGroupsBlock:" in text
 
 
 def test_block_without_clients_still_defines_the_groups_and_has_no_lines() -> None:
@@ -287,7 +305,9 @@ def test_block_standard_has_no_client_line_and_uses_the_base_name() -> None:
     app = yaml.safe_load(render_block(("base1", "base2"), clients, URLS)["app"])
     lines = app["blocking"]["client_groups_block"]
 
-    assert lines == [{"name": "192.0.2.10", "lists": ["base1", "base2", "restricted"]}]
+    assert lines == [
+        {"name": "192.0.2.10", "lists": ["base1", "base2", *SHARED, "restricted"]}
+    ]
 
 
 def test_hostile_stored_text_never_reaches_the_block() -> None:
@@ -307,7 +327,7 @@ def test_hostile_stored_text_never_reaches_the_block() -> None:
         assert "injected" not in text
         assert "\n192.0.2.1" not in text
     assert yaml.safe_load(block["app"])["blocking"]["client_groups_block"] == [
-        {"name": "192.0.2.2", "lists": ["default", "restricted"]}
+        {"name": "192.0.2.2", "lists": ["default", *SHARED, "restricted"]}
     ]
 
 
@@ -335,7 +355,8 @@ async def test_assign_unassign_and_ask_through_the_command(
         "192.0.2.5": {"level": "lockdown", "ask": True}
     }
     assert entry.runtime_data.levels.rev != rev0
-    assert response["result"]["status"]["waiting"] == 1
+    # The client, and the shared lists that Blocky was never told about.
+    assert response["result"]["status"]["waiting"] == 2
     assert response["result"]["status"]["applied"] is False
 
     await _command(
@@ -380,7 +401,8 @@ async def test_assign_unassign_and_ask_through_the_command(
     assert response["success"]
     assert entry.options[CONF_CLIENTS] == {}
     assert entry.runtime_data.levels.rev == rev0
-    assert response["result"]["status"]["waiting"] == 0
+    # Only the shared lists are left waiting: Blocky never fetched them here.
+    assert response["result"]["status"]["waiting"] == 1
 
 
 @pytest.mark.parametrize(
@@ -613,11 +635,17 @@ async def test_the_block_command_renders_server_side_and_carries_the_rev(
     result = response["result"]
     assert result["rev"] == rev
     assert result["client_count"] == 1
-    for name in ("restricted_deny", "lockdown_allow", "unfiltered_empty"):
+    for name in (
+        "restricted_deny",
+        "lockdown_allow",
+        "unfiltered_empty",
+        "deny_default",
+        "allow_default",
+    ):
         assert f"{lists.path(name)}?r={rev}" in result["app"]
         assert f"{lists.path(name)}?r={rev}" in result["plain"]
     assert yaml.safe_load(result["app"])["blocking"]["client_groups_block"] == [
-        {"name": "192.0.2.10", "lists": ["default", "ads", "restricted"]}
+        {"name": "192.0.2.10", "lists": ["default", "ads", *SHARED, "restricted"]}
     ]
 
 
@@ -763,7 +791,7 @@ async def test_a_valid_r_is_recorded_and_the_status_flips_to_applied(
 
     status = (await _command(ws, 1, type=f"{DOMAIN}/levels"))["result"]["status"]
     assert status["applied"] is False
-    assert status["waiting"] == 1
+    assert status["waiting"] == 2  # the client and the shared lists
     assert status["fetched_since_start"] is False
 
     for name in ("restricted_deny", "lockdown_allow"):
@@ -775,22 +803,32 @@ async def test_a_valid_r_is_recorded_and_the_status_flips_to_applied(
     assert status["lists"]["unfiltered"] == {"fetched": False, "current": False}
 
     assert (await http.get(f"{lists.path('unfiltered_empty')}?r={rev}")).status == 200
+    # Blocky still does not reference the shared lists (the bug this guards):
+    # the setup is not applied, and the check says which list is missing.
     status = (await _command(ws, 3, type=f"{DOMAIN}/levels"))["result"]["status"]
+    assert status["applied"] is False
+    assert status["lists"]["allow_default"] == {"fetched": False, "current": False}
+    assert status["lists"]["deny_default"] == {"fetched": False, "current": False}
+    for name in SHARED:
+        assert (await http.get(f"{lists.path(name)}?r={rev}")).status == 200
+    status = (await _command(ws, 4, type=f"{DOMAIN}/levels"))["result"]["status"]
     assert status["applied"] is True
     assert status["waiting"] == 0
+    assert status["lists"]["allow_default"] == {"fetched": True, "current": True}
 
     # A new change is waiting again, until Blocky fetches with the new rev.
     await _command(
         ws,
-        4,
+        5,
         type=f"{DOMAIN}/set_client_level",
         client="192.0.2.11",
         level="unfiltered",
     )
-    status = (await _command(ws, 5, type=f"{DOMAIN}/levels"))["result"]["status"]
+    status = (await _command(ws, 6, type=f"{DOMAIN}/levels"))["result"]["status"]
     assert status["applied"] is False
     assert status["waiting"] == 1
     assert lists.applied == {
+        "shared": 1,
         "base_groups": ["default"],
         "clients": {"192.0.2.10": "restricted"},
     }
@@ -903,7 +941,7 @@ async def test_the_applied_state_survives_a_restart(
     lists = entry.runtime_data.lists
     rev = entry.runtime_data.levels.rev
     http = await hass_client_no_auth()
-    for name in ("restricted_deny", "lockdown_allow", "unfiltered_empty"):
+    for name in ("restricted_deny", "lockdown_allow", "unfiltered_empty", *SHARED):
         await http.get(f"{lists.path(name)}?r={rev}")
     ws = await hass_ws_client(hass)
     assert (await _command(ws, 1, type=f"{DOMAIN}/levels"))["result"]["status"][
@@ -977,5 +1015,71 @@ def test_every_manual_list_names_the_levels_it_changes() -> None:
     # (where the Always lists belong) plus its own list.
     assert client_groups(ClientConfig("restricted"), ("default",)) == (
         "default",
+        "deny_default",
+        "allow_default",
         "restricted",
+    )
+
+
+# --- The shared lists (Always allow, Always block) --------------------------------
+
+
+@pytest.mark.parametrize("name", ["deny_default", "allow_default"])
+def test_a_base_group_may_not_take_the_name_of_a_shared_list(name: str) -> None:
+    with pytest.raises(LevelError) as raised:
+        parse_base_groups(["default", name])
+
+    assert raised.value.code == "reserved_group"
+
+
+def test_the_rev_changes_when_the_shared_wiring_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from custom_components.ha_blocky import levels
+
+    before = compute_rev(("default",), {})
+    monkeypatch.setattr(levels, "SHARED_WIRING", 2)
+
+    assert compute_rev(("default",), {}) != before
+
+
+def test_a_setup_applied_before_the_shared_lists_counts_as_a_waiting_change() -> None:
+    from custom_components.ha_blocky.websocket_levels import count_changes
+
+    current = {"shared": 1, "base_groups": ["default"], "clients": {}}
+    legacy = {"base_groups": ["default"], "clients": {}}
+
+    assert count_changes(current, legacy) == 1
+    assert count_changes(current, current) == 0
+    # Never applied: the shared lists are part of what is waiting.
+    assert count_changes(current, None) == 1
+
+
+def test_the_stored_applied_snapshot_keeps_the_shared_wiring_version() -> None:
+    from custom_components.ha_blocky.lists import _read_applied
+
+    raw = {"shared": 1, "base_groups": ["default"], "clients": {}}
+
+    assert _read_applied(raw) == raw
+    assert _read_applied({**raw, "shared": True}) == {
+        "base_groups": ["default"],
+        "clients": {},
+    }
+    assert _read_applied({"base_groups": ["default"], "clients": {}}) == {
+        "base_groups": ["default"],
+        "clients": {},
+    }
+
+
+def test_every_list_blocky_fetches_is_named_once() -> None:
+    from custom_components.ha_blocky.levels import BLOCK_LISTS
+
+    assert sorted(BLOCK_LISTS) == sorted(
+        [
+            "restricted_deny",
+            "lockdown_allow",
+            "unfiltered_empty",
+            "deny_default",
+            "allow_default",
+        ]
     )

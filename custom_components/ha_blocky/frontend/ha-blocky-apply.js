@@ -22,6 +22,8 @@ const FORMATS = ["app", "plain"];
 const CHECK_DELAY_MS = 2500;
 const COPIED_MS = 2000;
 const FETCH_LEVELS = ["unfiltered", "restricted", "lockdown"];
+// The shared rule lists (Always allow, Always block): fixed names, with text keys.
+const FETCH_SHARED = ["allow_default", "deny_default"];
 const APPLY_RESULTS = ["ok", "unchanged", "restored", "restore_failed"];
 
 function fill(text, n) {
@@ -184,10 +186,14 @@ export class ApplyView {
       [t("prot_setup_api"), yesNo(info.api_ok)],
       [t("prot_setup_log"), info.log_ok === null ? t("prot_unused") : yesNo(info.log_ok)],
     ];
-    for (const level of FETCH_LEVELS) {
+    const fetchRows = [
+      ...FETCH_LEVELS.map((level) => [level, t(`level_${level}`)]),
+      ...FETCH_SHARED.map((name) => [name, t(`list_${name}`)]),
+    ];
+    for (const [level, label] of fetchRows) {
       const entry = lists[level] && typeof lists[level] === "object" ? lists[level] : {};
       rows.push([
-        `${t("prot_setup_fetched")} (${t(`level_${level}`)})`,
+        `${t("prot_setup_fetched")} (${label})`,
         entry.current === true
           ? t("prot_yes")
           : entry.fetched === true

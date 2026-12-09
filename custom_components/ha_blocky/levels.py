@@ -48,6 +48,8 @@ from .const import (
     LIST_UNFILTERED_EMPTY,
     MAX_BASE_GROUPS,
     MAX_CLIENTS,
+    SHARED_GROUPS,
+    SHARED_WIRING,
 )
 from .validation import (
     InvalidGroupNameError,
@@ -66,7 +68,14 @@ LEVEL_LIST: Final = {
 }
 
 # Group names this integration defines in Blocky; a base group may not use them.
-RESERVED_GROUPS: Final = (LEVEL_UNFILTERED, LEVEL_RESTRICTED, LEVEL_LOCKDOWN)
+RESERVED_GROUPS: Final = (
+    LEVEL_UNFILTERED,
+    LEVEL_RESTRICTED,
+    LEVEL_LOCKDOWN,
+    *SHARED_GROUPS,
+)
+# Every list Blocky is told to fetch (the three of the levels and the two shared).
+BLOCK_LISTS: Final = (*LEVEL_LIST.values(), LIST_DENY_DEFAULT, LIST_ALLOW_DEFAULT)
 
 
 # Which levels each manual list changes the answers for. Derived from the groups
@@ -193,7 +202,7 @@ def client_groups(
 ) -> tuple[str, ...]:
     """Return the list groups of a client line in Blocky's configuration."""
     if config.level == LEVEL_RESTRICTED:
-        return (*base_groups, LEVEL_RESTRICTED)
+        return (*base_groups, *SHARED_GROUPS, LEVEL_RESTRICTED)
     return (config.level,)
 
 
@@ -212,7 +221,7 @@ def compute_rev(
 ) -> str:
     """Return the applied marker: 8 hex characters of SHA-256 (not secret)."""
     text = (
-        "base="
+        f"shared={SHARED_WIRING}\nbase="
         + ",".join(base_groups)
         + "\n"
         + "\n".join(sorted_lines(clients, base_groups))
@@ -265,21 +274,23 @@ def render_block(
     """Render the entries to add to Blocky's configuration, in two formats.
 
     ``urls`` maps each served list (restricted_deny, lockdown_allow,
-    unfiltered_empty) to its full address including ``?r=<rev>``. Returns
-    ``app`` (the option format of the Blocky app, robocopklaus 5.3.0) and
-    ``plain`` (Blocky's own YAML). Built only from validated names, addresses
-    and the given URLs.
+    unfiltered_empty, deny_default, allow_default) to its full address including
+    ``?r=<rev>``. Returns ``app`` (the option format of the Blocky app,
+    robocopklaus 5.3.0) and ``plain`` (Blocky's own YAML). Built only from
+    validated names, addresses and the given URLs.
     """
     note = [
         "# Add these entries to your existing blocking section; "
         "do not replace the whole option.",
-        "# Each of the three parts goes under the key named in its comment: "
+        "# Each of the four parts goes under the key named in its comment: "
         "merge it with what is already there.",
     ]
     groups = (
         ("denylists", LEVEL_RESTRICTED, LIST_RESTRICTED_DENY),
         ("allowlists", LEVEL_LOCKDOWN, LIST_LOCKDOWN_ALLOW),
         ("denylists", LEVEL_UNFILTERED, LIST_UNFILTERED_EMPTY),
+        ("denylists", LIST_DENY_DEFAULT, LIST_DENY_DEFAULT),
+        ("allowlists", LIST_ALLOW_DEFAULT, LIST_ALLOW_DEFAULT),
     )
     parts = {
         "denylists": "add these groups to your existing denylists.",
@@ -287,7 +298,7 @@ def render_block(
     }
 
     def label(number: int, key: str, what: str) -> str:
-        return f"  # Part {number} of 3, blocking.{key}: {what}"
+        return f"  # Part {number} of 4, blocking.{key}: {what}"
 
     app = [*note, "blocking:"]
     plain = [*note, "blocking:"]
@@ -311,6 +322,21 @@ def render_block(
         app.extend(f"        - {_quote(name)}" for name in names)
         plain.append(f"    {_quote(address)}:")
         plain.extend(f"      - {_quote(name)}" for name in names)
+    # Part 4 is text only: the client lines of the user's own (the "default"
+    # client group, or a line that covers Standard clients) are theirs to edit.
+    shared = " and ".join(SHARED_GROUPS)
+    for lines, key in ((app, "client_groups_block"), (plain, "clientGroupsBlock")):
+        lines.extend(
+            [
+                f"  # Part 4 of 4, blocking.{key}: add the list groups {shared} to "
+                'the lists of your client group "default" and of every other line '
+                "of yours that covers Standard clients (Apply now does this for "
+                '"default"). Do not add them to a Lockdown or Unfiltered client.',
+                "  # The list groups of a Restricted client "
+                f"({', '.join(base_groups)}) must be names under denylists or "
+                'allowlists, not client groups such as "default".',
+            ]
+        )
     return {"app": "\n".join(app) + "\n", "plain": "\n".join(plain) + "\n"}
 
 
@@ -324,9 +350,7 @@ def list_urls(hass: HomeAssistant, lists: Any, rev: str) -> tuple[str, dict[str,
         base = get_url(hass, allow_external=False, allow_cloud=False, allow_ip=True)
     except NoURLAvailableError:
         base = ""
-    return base, {
-        name: f"{base}{lists.path(name)}?r={rev}" for name in LEVEL_LIST.values()
-    }
+    return base, {name: f"{base}{lists.path(name)}?r={rev}" for name in BLOCK_LISTS}
 
 
 def with_client(

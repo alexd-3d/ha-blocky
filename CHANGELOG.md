@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.19.0
+
+Always allow and Always block reach Blocky (BLO-026).
+
+### Fixed
+
+- **Always allow and Always block had no effect** unless you had wired the lists into Blocky by hand: the
+  block to paste and Apply now only wrote the lists of the three levels, so `allow_default` and
+  `deny_default` were stored and served but never fetched by Blocky.
+
+### Changed
+
+- The block to paste and Apply now also define the list groups `deny_default` and `allow_default`
+  and add both to every Restricted client line. Apply now appends them to the lists of your client
+  group `default` (append only; nothing is removed or created; your other client lines are never
+  changed). When you paste the block yourself, a comment in it says where to add them.
+- The names `allow_default` and `deny_default` can no longer be used as standard list groups.
+- The setup is shown as waiting (one change) until Blocky has fetched all five lists with the
+  current revision, so an upgrade asks for one apply. The Setup check lists the two shared lists too.
+- Apply now refuses (nothing is changed) when a standard list group is not defined in the app's
+  `denylists` or `allowlists`; such a name, for example the client group `default`, gave a
+  Restricted client no block list at all.
+
 ## 0.18.0
 
 Hidden clients (BLO-024).
