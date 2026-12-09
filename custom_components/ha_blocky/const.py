@@ -73,6 +73,13 @@ RULE_LISTS: Final = {
 # The list that is always served empty: the group of the Unfiltered level.
 LIST_UNFILTERED_EMPTY: Final = "unfiltered_empty"
 SERVED_LISTS: Final = (*RULE_LISTS, LIST_UNFILTERED_EMPTY)
+# The two shared rule lists are wired into Blocky as list groups that carry the
+# name of the list: the deny group and the allow group of every Standard and
+# Restricted client. SHARED_WIRING is the version of that wiring; it is part of
+# the applied snapshot, so an installation that applied the older wiring (without
+# these groups) shows its change as waiting until Blocky fetches them.
+SHARED_GROUPS: Final = (LIST_DENY_DEFAULT, LIST_ALLOW_DEFAULT)
+SHARED_WIRING: Final = 1
 # Lists that refuse wildcard entries when an entry is added.
 EXACT_ONLY_LISTS: Final = (LIST_LOCKDOWN_ALLOW,)
 CONF_LIST_NETWORKS: Final = "list_networks"

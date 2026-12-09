@@ -61,6 +61,8 @@ URLS = {
     "restricted_deny": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/restricted_deny.txt?r=0123abcd",
     "lockdown_allow": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/lockdown_allow.txt?r=0123abcd",
     "unfiltered_empty": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/unfiltered_empty.txt?r=0123abcd",
+    "deny_default": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/deny_default.txt?r=0123abcd",
+    "allow_default": "http://ha.example:8123/api/ha_blocky/lists/TOKEN/allow_default.txt?r=0123abcd",
 }
 
 
@@ -110,20 +112,26 @@ def test_merge_adds_our_entries_and_keeps_everything_else() -> None:
         before["blocking"]["denylists"][0],
         {"name": "restricted", "sources": [URLS["restricted_deny"]]},
         {"name": "unfiltered", "sources": [URLS["unfiltered_empty"]]},
+        {"name": "deny_default", "sources": [URLS["deny_default"]]},
     ]
     assert blocking["allowlists"] == [
         before["blocking"]["allowlists"][0],
         {"name": "lockdown", "sources": [URLS["lockdown_allow"]]},
+        {"name": "allow_default", "sources": [URLS["allow_default"]]},
     ]
-    # Kept: default, the CIDR range, the host name, an IP that is neither ours
-    # nor uses our groups. Dropped: our client's old line (192.0.2.10) and a
-    # stale line that uses one of our groups (203.0.113.99).
+    # Kept: default (the shared groups are appended to it), the CIDR range, the
+    # host name, an IP that is neither ours nor uses our groups. Dropped: our
+    # client's old line (192.0.2.10) and a stale line that uses one of our
+    # groups (203.0.113.99).
     assert blocking["client_groups_block"] == [
-        {"name": "default", "lists": ["default"]},
+        {"name": "default", "lists": ["default", "deny_default", "allow_default"]},
         {"name": "192.0.2.0/24", "lists": ["default", "restricted"]},
         {"name": "kid-laptop", "lists": ["restricted"]},
         {"name": "203.0.113.7", "lists": ["default"]},
-        {"name": "192.0.2.10", "lists": ["default", "restricted"]},
+        {
+            "name": "192.0.2.10",
+            "lists": ["default", "deny_default", "allow_default", "restricted"],
+        },
         {"name": "198.51.100.5", "lists": ["lockdown"]},
     ]
 
@@ -131,10 +139,11 @@ def test_merge_adds_our_entries_and_keeps_everything_else() -> None:
 def test_merge_compares_ip_addresses_normalised() -> None:
     options = {
         "blocking": {
+            "denylists": [{"name": "default", "sources": ["https://a.example/x"]}],
             "client_groups_block": [
                 {"name": "2001:0DB8:0:0:0:0:0:1", "lists": ["default"]},
                 {"name": "::ffff:192.0.2.10", "lists": ["default"]},
-            ]
+            ],
         }
     }
     clients = {
@@ -168,10 +177,87 @@ def test_merge_removes_clients_that_lost_their_level() -> None:
 def test_merge_equals_what_render_block_describes() -> None:
     clients = {**OWN_CLIENTS, "2001:db8::1": ClientConfig("unfiltered")}
     rendered = yaml.safe_load(render_block(("default", "ads"), clients, URLS)["app"])
+    own = [
+        {"name": "default", "sources": ["https://a.example/x"]},
+        {"name": "ads", "sources": ["https://a.example/y"]},
+    ]
 
-    merged = merge_blocking({"blocking": {}}, ("default", "ads"), clients, URLS)
+    merged = merge_blocking(
+        {"blocking": {"denylists": copy.deepcopy(own)}},
+        ("default", "ads"),
+        clients,
+        URLS,
+    )
 
+    # The user's own groups stay in front; the rest is what render_block says.
+    assert merged["blocking"]["denylists"][:2] == own
+    merged["blocking"]["denylists"] = merged["blocking"]["denylists"][2:]
     assert merged["blocking"] == rendered["blocking"]
+
+
+def test_merge_appends_the_shared_groups_to_default_only_when_it_exists() -> None:
+    options = {
+        "blocking": {
+            "client_groups_block": [
+                {"name": "default", "lists": ["hagezi_pro", "allow_default"]},
+                {"name": "kid-laptop", "lists": ["hagezi_pro"]},
+            ]
+        }
+    }
+
+    merged = merge_blocking(options, ("hagezi_pro",), {}, URLS)
+
+    # Appended once, in order, nothing removed; other lines are the user's own.
+    assert merged["blocking"]["client_groups_block"] == [
+        {"name": "default", "lists": ["hagezi_pro", "allow_default", "deny_default"]},
+        {"name": "kid-laptop", "lists": ["hagezi_pro"]},
+    ]
+    assert merge_blocking(merged, ("hagezi_pro",), {}, URLS) == merged
+    # Without a "default" line none is created.
+    created = merge_blocking({"blocking": {}}, ("hagezi_pro",), {}, URLS)
+    assert created["blocking"]["client_groups_block"] == []
+
+
+def test_merge_keeps_a_hand_wired_line_that_uses_the_shared_groups() -> None:
+    options = {
+        "blocking": {
+            "client_groups_block": [
+                {"name": "203.0.113.7", "lists": ["a", "deny_default", "allow_default"]}
+            ]
+        }
+    }
+
+    merged = merge_blocking(options, ("a",), {}, URLS)
+
+    assert (
+        merged["blocking"]["client_groups_block"]
+        == options["blocking"]["client_groups_block"]
+    )
+
+
+def test_merge_refuses_a_base_group_that_blocky_does_not_define() -> None:
+    # The client group "default" is not a list group: a Restricted client line
+    # that names it would silently get no block list of its own.
+    options = {
+        "blocking": {
+            "denylists": [{"name": "hagezi_pro", "sources": ["https://a.example/x"]}],
+            "client_groups_block": [{"name": "default", "lists": ["hagezi_pro"]}],
+        }
+    }
+    before = copy.deepcopy(options)
+    restricted = {"192.0.2.10": ClientConfig("restricted")}
+
+    with pytest.raises(ApplyError) as raised:
+        merge_blocking(options, ("default",), restricted, URLS)
+
+    assert raised.value.code == "apply_base_group_unknown"
+    assert options == before
+    # A defined group, in either list, is fine; and no Restricted client means
+    # the base groups are not used at all.
+    merge_blocking(options, ("hagezi_pro",), restricted, URLS)
+    merge_blocking(
+        options, ("default",), {"192.0.2.10": ClientConfig("lockdown")}, URLS
+    )
 
 
 @pytest.mark.parametrize(
@@ -211,7 +297,7 @@ def test_merge_treats_missing_keys_as_empty_lists() -> None:
 
     assert merged["blocking"]["x"] == 1
     assert merged["blocking"]["client_groups_block"] == []
-    assert len(merged["blocking"]["denylists"]) == 2
+    assert len(merged["blocking"]["denylists"]) == 3
 
 
 # --- The run with a faked Supervisor ---------------------------------------------
@@ -685,6 +771,7 @@ async def test_every_refusal_code_has_a_fixed_text() -> None:
         "apply_custom_config",
         "apply_no_url",
         "apply_unexpected",
+        "apply_base_group_unknown",
         "apply_invalid",
         "apply_failed",
     }

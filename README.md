@@ -120,6 +120,14 @@ list (exact domains only: a wildcard entry is refused when you add it). An entry
 its own domain and its subdomains; `*.example.com` covers subdomains only. Blocky is asked
 to reload its lists a few seconds after a change.
 
+All four rule lists are served to Blocky as list groups: `allow_default` and `deny_default`
+become the list groups of the same names (added to every Standard and Restricted client),
+`restricted_deny` the group `restricted`, and `lockdown_allow` the group `lockdown`. Blocky
+checks the allow groups of a client before its deny groups, so an Always allow entry also
+opens a domain that is on the Restricted block list or on a downloaded block list (checked in
+the source of Blocky v0.35.0; wildcard entries on both sides are not verified). The Setup check
+shows whether Blocky fetched each of the five lists.
+
 **How a change gets applied.** By default Home Assistant does not write Blocky's
 configuration, so a change of levels needs these steps (or the opt-in switch described below):
 
@@ -137,8 +145,12 @@ configuration, so a change of levels needs these steps (or the opt-in switch des
 it is on and Home Assistant Supervisor is present, the button "Apply now" does steps 2 to 5 for
 you: it finds the Blocky app by comparing the host of the configured Blocky address with the
 installed apps, reads the app's options, replaces only this integration's entries in them (the
-list groups `restricted`, `unfiltered`, `lockdown` and the client lines of the IP addresses it
-manages; every other entry and option stays untouched), has the Supervisor validate the result,
+list groups `restricted`, `unfiltered`, `lockdown`, `allow_default`, `deny_default` and the
+client lines of the IP addresses it manages; every other entry and option stays untouched,
+except that `allow_default` and `deny_default` are appended to the lists of your client group
+named `default` when they are missing: nothing is removed or created there, and your other
+client lines are never changed), refuses to run when a standard list group (see below) is not
+defined in the app's `denylists` or `allowlists`, has the Supervisor validate the result,
 writes it and restarts the app. DNS pauses for a few seconds. When Blocky does not answer
 again within 90 seconds, the previous options are written back and Blocky is restarted once
 more; the card says which of `ok`, `unchanged`, `restored` or `restore_failed` happened.
@@ -168,7 +180,13 @@ not inherit the `default` client group. So the card asks which list groups your 
 client group uses (the option `base_groups`, 1 to 16 names, default `default`). A
 Restricted client gets these plus `restricted`; Unfiltered gets `unfiltered`; Lockdown gets
 `lockdown`; Standard has no line. Changing the base groups changes the `rev`, so the change
-is waiting until you paste the new block.
+is waiting until you paste the new block. A Restricted client also gets `allow_default` and
+`deny_default`. Use the names of your own `denylists` or `allowlists` (for example
+`hagezi_pro`), not the client group `default`: a name that is no list group gives the client no
+block list at all. The names `allow_default`, `deny_default`, `restricted`, `unfiltered` and
+`lockdown` are taken by this integration. If you paste the block yourself, also add
+`allow_default` and `deny_default` to the lists of your client group `default` (and of any
+other line of yours that covers Standard clients); Apply now does it for `default`.
 
 **Not yet verified live.** These four points are marked as unverified in the code and the
 tests until they have been checked on a real Blocky: (a) Blocky fetches the lists again

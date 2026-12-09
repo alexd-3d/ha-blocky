@@ -349,7 +349,11 @@ def _read_applied(raw: object) -> dict[str, Any] | None:
         if address is None or level not in CLIENT_LEVELS:
             return None
         levels[address] = level
-    return {"base_groups": names, "clients": levels}
+    snapshot: dict[str, Any] = {"base_groups": names, "clients": levels}
+    shared = raw.get("shared")
+    if isinstance(shared, int) and not isinstance(shared, bool):
+        snapshot["shared"] = shared
+    return snapshot
 
 
 def find_list_body(

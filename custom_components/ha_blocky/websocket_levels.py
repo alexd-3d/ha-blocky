@@ -33,10 +33,13 @@ from .const import (
     LEVEL_LOCKDOWN,
     LEVELS,
     RULE_LISTS,
+    SHARED_GROUPS,
+    SHARED_WIRING,
 )
 from .coordinator import BlockyConfigEntry
 from .db import BlockyDbError
 from .levels import (
+    BLOCK_LISTS,
     LEVEL_LIST,
     LevelError,
     apply_options,
@@ -96,6 +99,7 @@ def _entry_of(
 def _snapshot(entry: BlockyConfigEntry) -> dict[str, Any]:
     levels = entry.runtime_data.levels
     return {
+        "shared": SHARED_WIRING,
         "base_groups": list(levels.base_groups),
         "clients": {
             address: config.level for address, config in levels.clients.items()
@@ -107,7 +111,11 @@ def count_changes(current: dict[str, Any], applied: dict[str, Any] | None) -> in
     """Count the changes between what is applied and the current levels."""
     if applied is None:
         applied = {"base_groups": list(DEFAULT_BASE_GROUPS), "clients": {}}
-    changes = sum(
+    changes = 0
+    if current.get("shared") != applied.get("shared"):
+        # Blocky was never told about the shared lists (Always allow / block).
+        changes += 1
+    changes += sum(
         1
         for address in set(current["clients"]) | set(applied["clients"])
         if current["clients"].get(address) != applied["clients"].get(address)
@@ -126,7 +134,7 @@ def level_status(entry: BlockyConfigEntry) -> dict[str, Any]:
     """
     data = entry.runtime_data
     rev = data.levels.rev
-    fetched = {name: data.lists.fetched(name) for name in LEVEL_LIST.values()}
+    fetched = {name: data.lists.fetched(name) for name in BLOCK_LISTS}
     current_fetched = {
         name: value is not None and value[0] == rev for name, value in fetched.items()
     }
@@ -144,11 +152,14 @@ def level_status(entry: BlockyConfigEntry) -> dict[str, Any]:
         "waiting": waiting,
         "fetched_since_start": any(value is not None for value in fetched.values()),
         "lists": {
-            level: {
+            key: {
                 "fetched": fetched[name] is not None,
                 "current": current_fetched[name],
             }
-            for level, name in LEVEL_LIST.items()
+            for key, name in (
+                *LEVEL_LIST.items(),
+                *((name, name) for name in SHARED_GROUPS),
+            )
         },
     }
 

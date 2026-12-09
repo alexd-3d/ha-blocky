@@ -39,13 +39,15 @@ from .const import (
     LEVEL_LOCKDOWN,
     LEVEL_RESTRICTED,
     LEVEL_UNFILTERED,
+    LIST_ALLOW_DEFAULT,
+    LIST_DENY_DEFAULT,
     LIST_LOCKDOWN_ALLOW,
     LIST_RESTRICTED_DENY,
     LIST_UNFILTERED_EMPTY,
+    SHARED_GROUPS,
 )
 from .coordinator import BlockyConfigEntry
 from .levels import (
-    RESERVED_GROUPS,
     ClientConfig,
     client_groups,
     list_urls,
@@ -70,13 +72,24 @@ APPLY_ERRORS: Final = {
     "apply_custom_config": "The Blocky app uses Custom Config Mode.",
     "apply_no_url": "Home Assistant has no internal address to give Blocky.",
     "apply_unexpected": "The options of the Blocky app are not as expected.",
+    "apply_base_group_unknown": (
+        "A standard list group is not defined in the Blocky app."
+    ),
     "apply_invalid": "The Supervisor refused the new options of the Blocky app.",
     "apply_failed": "The Supervisor could not be asked.",
 }
 
 # The names this integration owns in each of the app's lists.
-OWN_DENY: Final = (LEVEL_RESTRICTED, LEVEL_UNFILTERED)
-OWN_ALLOW: Final = (LEVEL_LOCKDOWN,)
+OWN_DENY: Final = (LEVEL_RESTRICTED, LEVEL_UNFILTERED, LIST_DENY_DEFAULT)
+OWN_ALLOW: Final = (LEVEL_LOCKDOWN, LIST_ALLOW_DEFAULT)
+# The client group of Blocky that Standard clients use. Only this exact entry is
+# ever extended (append only) with the shared list groups; other lines are the
+# user's.
+DEFAULT_CLIENT_GROUP: Final = "default"
+# A client line of an address that uses one of these list groups was written by
+# this integration (the shared groups alone do not prove it: they may be wired by
+# hand), so a stale one is dropped.
+LEVEL_GROUPS: Final = (LEVEL_UNFILTERED, LEVEL_RESTRICTED, LEVEL_LOCKDOWN)
 
 
 class ApplyError(Exception):
@@ -128,10 +141,16 @@ def merge_blocking(
     """Return a copy of the app's options with this integration's entries.
 
     Our entries are the same as ``render_block`` renders for the "app" format:
-    the deny groups Restricted and Unfiltered, the allow group Lockdown and one
-    client line per client. Entries with other names, and every other key, stay
-    as they are. Raises ApplyError("apply_unexpected") for any structure that is
-    not exactly the documented one; the input is never changed.
+    the deny groups Restricted, Unfiltered and deny_default, the allow groups
+    Lockdown and allow_default, and one client line per client. The one entry
+    that is not ours but is extended is the client group "default": the shared
+    list groups are appended to its lists when missing (never removed, never
+    created). Entries with other names, and every other key, stay as they are.
+    Raises ApplyError("apply_unexpected") for any structure that is not exactly
+    the documented one, and ApplyError("apply_base_group_unknown") when a
+    Restricted client would get a list group that the app does not define (a
+    client group such as "default" is not a list group); the input is never
+    changed.
     """
     merged = copy.deepcopy(dict(options))
     blocking = merged.get("blocking")
@@ -141,19 +160,33 @@ def merge_blocking(
     allow = _entries(blocking, "allowlists", "sources")
     groups = _entries(blocking, "client_groups_block", "lists")
 
+    if any(config.level == LEVEL_RESTRICTED for config in clients.values()):
+        defined = {item["name"] for item in (*deny, *allow)}
+        if any(name not in defined for name in base_groups):
+            raise ApplyError("apply_base_group_unknown")
+
     blocking["denylists"] = [item for item in deny if item["name"] not in OWN_DENY] + [
         {"name": LEVEL_RESTRICTED, "sources": [urls[LIST_RESTRICTED_DENY]]},
         {"name": LEVEL_UNFILTERED, "sources": [urls[LIST_UNFILTERED_EMPTY]]},
+        {"name": LIST_DENY_DEFAULT, "sources": [urls[LIST_DENY_DEFAULT]]},
     ]
     blocking["allowlists"] = [
         item for item in allow if item["name"] not in OWN_ALLOW
-    ] + [{"name": LEVEL_LOCKDOWN, "sources": [urls[LIST_LOCKDOWN_ALLOW]]}]
+    ] + [
+        {"name": LEVEL_LOCKDOWN, "sources": [urls[LIST_LOCKDOWN_ALLOW]]},
+        {"name": LIST_ALLOW_DEFAULT, "sources": [urls[LIST_ALLOW_DEFAULT]]},
+    ]
 
     kept = []
     for item in groups:
+        if item["name"] == DEFAULT_CLIENT_GROUP:
+            item["lists"] = [
+                *item["lists"],
+                *(name for name in SHARED_GROUPS if name not in item["lists"]),
+            ]
         address = normalize_client(item["name"])
         if address is not None and (
-            address in clients or any(name in RESERVED_GROUPS for name in item["lists"])
+            address in clients or any(name in LEVEL_GROUPS for name in item["lists"])
         ):
             continue
         kept.append(item)
